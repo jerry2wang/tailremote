@@ -45,7 +45,6 @@ final class PrivilegedInputClient: @unchecked Sendable {
     static let shared = PrivilegedInputClient()
     private let lock = NSLock()
     private var fd: Int32 = -1
-    private var sessionStates: [String: LegacySessionState] = [:]
 
     private init() {}
 
@@ -153,22 +152,15 @@ final class PrivilegedInputClient: @unchecked Sendable {
         return json
     }
 
+    /// Binary frames stay `payloadB64` only. The daemon decodes that directly, so the
+    /// legacy JSON duplicate is not built on the lock-screen input path.
     static func buildForwardLine(
         sessionID: String,
         display: CGDirectDisplayID,
-        data: Data,
-        state: inout LegacySessionState,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+        data: Data
     ) -> String? {
         if data.first != 0x7B {
             let b64 = data.base64EncodedString()
-            let rawBounds = CGDisplayBounds(display)
-            let bounds = (rawBounds.width > 0 && rawBounds.height > 0)
-                ? rawBounds
-                : CGRect(x: 0, y: 0, width: 1920, height: 1080)
-            if let legacyJSON = binaryFrameToLegacyJSON(data, state: &state, displayBounds: bounds, now: now) {
-                return "{\"session\":\"\(sessionID)\",\"display\":\(display),\"payloadB64\":\"\(b64)\",\"payload\":\(legacyJSON)}\n"
-            }
             return "{\"session\":\"\(sessionID)\",\"display\":\(display),\"payloadB64\":\"\(b64)\"}\n"
         }
         guard let payload = String(data: data, encoding: .utf8) else { return nil }
@@ -176,44 +168,13 @@ final class PrivilegedInputClient: @unchecked Sendable {
     }
 
     func forward(sessionID: String, display: CGDirectDisplayID, data: Data) -> Bool {
-        if data.first == 0x7B {
-            var unused = LegacySessionState()
-            guard let line = Self.buildForwardLine(sessionID: sessionID, display: display, data: data, state: &unused) else {
-                return false
-            }
-            return sendLine(line)
+        guard let line = Self.buildForwardLine(sessionID: sessionID, display: display, data: data) else {
+            return false
         }
-        return lock.withLock {
-            if fd < 0 {
-                guard connectLocked() else { return false }
-            }
-            var nextState = sessionStates[sessionID] ?? LegacySessionState()
-            guard let line = Self.buildForwardLine(sessionID: sessionID, display: display, data: data, state: &nextState) else {
-                return false
-            }
-            if sendBytesLocked(line) {
-                sessionStates[sessionID] = nextState
-                return true
-            }
-            closeConnectionLocked()
-            guard connectLocked() else { return false }
-            var freshState = LegacySessionState()
-            guard let retryLine = Self.buildForwardLine(sessionID: sessionID, display: display, data: data, state: &freshState) else {
-                return false
-            }
-            guard sendBytesLocked(retryLine) else {
-                closeConnectionLocked()
-                return false
-            }
-            sessionStates[sessionID] = freshState
-            return true
-        }
+        return sendLine(line)
     }
 
     func release(sessionID: String) {
-        _ = lock.withLock {
-            sessionStates.removeValue(forKey: sessionID)
-        }
         let line = "{\"session\":\"\(sessionID)\",\"action\":\"release\"}\n"
         _ = sendLine(line, connectIfNeeded: false)
     }
@@ -281,7 +242,6 @@ final class PrivilegedInputClient: @unchecked Sendable {
             Darwin.close(fd)
             fd = -1
         }
-        sessionStates.removeAll()
     }
 }
 

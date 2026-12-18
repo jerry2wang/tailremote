@@ -362,12 +362,16 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
             lastFrame_.Reset();
         }
     }
-    if (!lastFrame_) {
-        D3D11_TEXTURE2D_DESC desc = frameDesc;
-        desc.MiscFlags = 0;
-        device_->CreateTexture2D(&desc, nullptr, &lastFrame_);
+    const bool pointerOnly = isPointerOnlyFrame(info.LastPresentTime.QuadPart, info.LastMouseUpdateTime.QuadPart,
+                                                info.AccumulatedFrames, info.TotalMetadataBufferSize);
+    if (!lastFrame_ || !pointerOnly) {
+        if (!lastFrame_) {
+            D3D11_TEXTURE2D_DESC desc = frameDesc;
+            desc.MiscFlags = 0;
+            device_->CreateTexture2D(&desc, nullptr, &lastFrame_);
+        }
+        if (lastFrame_) context_->CopyResource(lastFrame_.Get(), texture.Get());
     }
-    if (lastFrame_) context_->CopyResource(lastFrame_.Get(), texture.Get());
     lastShowCursor_ = showCursor;
     if (!convert(showCursor ? compositeCursor(texture.Get()) : texture.Get(), err))
         return CaptureResult::Error;

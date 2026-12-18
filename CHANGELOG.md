@@ -3,6 +3,14 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.2.2 (2026-12-18)
+
+### Highlights
+
+- macOS Remote Unlock forwards each binary input frame once. The daemon already supports this format in v2.2.1. Text and other JSON messages keep their original format.
+- Windows skips a full desktop cache copy for pointer-only DXGI frames. Initial frames, changed textures and desktop updates still refresh the cache.
+- Omarchy packages the same x86_64 host with the new version number.
+
 ## v2.2.1 (2026-12-18)
 
 ### Highlights

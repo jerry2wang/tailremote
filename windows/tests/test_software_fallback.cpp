@@ -201,6 +201,11 @@ static void testSoftwareBridgeRecoveryPolicy() {
 }
 
 int main() {
+    CHECK(isPointerOnlyFrame(0, 42, 0, 0));
+    CHECK(!isPointerOnlyFrame(0, 0, 0, 0));
+    CHECK(!isPointerOnlyFrame(41, 42, 0, 0));
+    CHECK(!isPointerOnlyFrame(0, 42, 2, 0));
+    CHECK(!isPointerOnlyFrame(0, 42, 0, 16));
     testSoftwareFallbackPolicy();
     testSoftwareBridgeRecoveryPolicy();
     testDesktopSwitchPolicy();

@@ -7,6 +7,12 @@
 
 namespace tv {
 
+// Only skip the cached texture update for an unambiguous DXGI pointer event.
+inline constexpr bool isPointerOnlyFrame(int64_t lastPresent, int64_t lastMouse,
+                                         uint32_t accumulatedFrames, uint32_t metadataBytes) {
+    return lastMouse != 0 && lastPresent == 0 && accumulatedFrames == 0 && metadataBytes == 0;
+}
+
 enum class DuplicationErrorKind {
     Transient,
     DeviceLost,

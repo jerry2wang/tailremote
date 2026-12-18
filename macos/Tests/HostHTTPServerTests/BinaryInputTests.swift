@@ -376,6 +376,17 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertEqual(posted[3].flags, [])
     }
 
+    func testJSONForwardLinePreservesPayload() throws {
+        let data = Data(#"{"type":"text","text":"hello"}"#.utf8)
+        let line = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(sessionID: "s1", display: 1, data: data))
+        let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        XCTAssertTrue(line.hasSuffix("\n"))
+        XCTAssertEqual(outer["session"] as? String, "s1")
+        XCTAssertEqual(outer["display"] as? Int, 1)
+        XCTAssertNil(outer["payloadB64"])
+        XCTAssertEqual(outer["payload"] as? [String: String], ["type": "text", "text": "hello"])
+    }
+
     @MainActor
     func testBinaryFrameToLegacyJSONAllOpcodesAndSessionRoundTrip() throws {
         var legacyPosted: [CGEvent] = []
@@ -388,26 +399,34 @@ final class BinaryInputTests: XCTestCase {
         }
         var state = PrivilegedInputClient.LegacySessionState()
 
-        func parseDualEnvelope(_ frame: Data) throws -> (payloadObj: [String: Any], legacyData: Data, binaryData: Data) {
+        func parseForwardedFrame(_ frame: Data) throws -> (payloadObj: [String: Any], legacyData: Data, binaryData: Data) {
             let line = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
                 sessionID: "s1",
                 display: 1,
-                data: frame,
-                state: &state
+                data: frame
             ))
             XCTAssertTrue(line.hasSuffix("\n"))
             let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
             let b64 = try XCTUnwrap(outer["payloadB64"] as? String)
             let binaryData = try XCTUnwrap(Data(base64Encoded: b64))
             XCTAssertEqual(binaryData, frame)
-            let payloadObj = try XCTUnwrap(outer["payload"] as? [String: Any])
-            let legacyData = try JSONSerialization.data(withJSONObject: payloadObj)
-            return (payloadObj, legacyData, binaryData)
+            XCTAssertNil(outer["payload"])
+            let rawBounds = CGDisplayBounds(1)
+            let bounds = (rawBounds.width > 0 && rawBounds.height > 0)
+                ? rawBounds
+                : CGRect(x: 0, y: 0, width: 1920, height: 1080)
+            let legacyJSON = try XCTUnwrap(PrivilegedInputClient.binaryFrameToLegacyJSON(
+                frame,
+                state: &state,
+                displayBounds: bounds
+            ))
+            let payloadObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(legacyJSON.utf8)) as? [String: Any])
+            return (payloadObj, Data(legacyJSON.utf8), binaryData)
         }
 
         // Coordinate-free wheel before any pointer event resolves current cursor into display bounds and scales line deltas
         let initialWheel = Self.makeWheelFrame(mods: 0x00, isPixel: false, hasCoords: false, x: 0, y: 0, dx: 0, dy: 5)
-        let (initWheelObj, initWheelLegacy, initWheelBinary) = try parseDualEnvelope(initialWheel)
+        let (initWheelObj, initWheelLegacy, initWheelBinary) = try parseForwardedFrame(initialWheel)
         let initX = try XCTUnwrap(initWheelObj["x"] as? Double)
         let initY = try XCTUnwrap(initWheelObj["y"] as? Double)
         XCTAssertTrue(initX >= 0.0 && initX <= 1.0)
@@ -423,7 +442,7 @@ final class BinaryInputTests: XCTestCase {
         legacyPosted.removeAll()
         binaryPosted.removeAll()
         let moveFrame = Self.makeMoveFrame(mods: 0x05, x: 0x8000, y: 0x4000, seq: 101)
-        let (moveObj, moveLegacy, moveBinary) = try parseDualEnvelope(moveFrame)
+        let (moveObj, moveLegacy, moveBinary) = try parseForwardedFrame(moveFrame)
         XCTAssertEqual(moveObj["type"] as? String, "pointer")
         XCTAssertEqual(moveObj["action"] as? String, "move")
         XCTAssertEqual(moveObj["buttons"] as? Int, 0)
@@ -445,7 +464,7 @@ final class BinaryInputTests: XCTestCase {
         legacyPosted.removeAll()
         binaryPosted.removeAll()
         let leftDown = Self.makeButtonFrame(down: true, mods: 0x08, button: 0, x: 0x4000, y: 0xC000, seq: 102)
-        let (downObj, downLegacy, downBinary) = try parseDualEnvelope(leftDown)
+        let (downObj, downLegacy, downBinary) = try parseForwardedFrame(leftDown)
         XCTAssertEqual(downObj["action"] as? String, "down")
         XCTAssertEqual(downObj["button"] as? Int, 0)
         legacySession.handleDirect(downLegacy)
@@ -454,7 +473,7 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertEqual(binaryPosted.last?.type, .leftMouseDown)
 
         let dragMove = Self.makeMoveFrame(mods: 0x00, x: 0x6000, y: 0xC000, seq: 103)
-        let (dragObj, dragLegacy, dragBinary) = try parseDualEnvelope(dragMove)
+        let (dragObj, dragLegacy, dragBinary) = try parseForwardedFrame(dragMove)
         XCTAssertEqual(dragObj["buttons"] as? Int, 1)
         legacySession.handleDirect(dragLegacy)
         binarySession.handleDirect(dragBinary)
@@ -462,7 +481,7 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertEqual(binaryPosted.last?.type, .leftMouseDragged)
 
         let leftUp = Self.makeButtonFrame(down: false, mods: 0x00, button: 0, x: 0x6000, y: 0xC000, seq: 104)
-        let (upObj, upLegacy, upBinary) = try parseDualEnvelope(leftUp)
+        let (upObj, upLegacy, upBinary) = try parseForwardedFrame(leftUp)
         XCTAssertEqual(upObj["action"] as? String, "up")
         XCTAssertEqual(upObj["button"] as? Int, 0)
         XCTAssertEqual(upObj["clickCount"] as? Int, 1)
@@ -496,26 +515,26 @@ final class BinaryInputTests: XCTestCase {
 
         // Right (button=2 -> mask 2) and middle (button=1 -> mask 4) button drag masks
         let rightDown = Self.makeButtonFrame(down: true, mods: 0x00, button: 2, x: 0x2000, y: 0x2000, seq: 105)
-        _ = try parseDualEnvelope(rightDown)
-        let (rightDragObj, rightDragLegacy, _) = try parseDualEnvelope(Self.makeMoveFrame(x: 0x3000, y: 0x2000, seq: 106))
+        _ = try parseForwardedFrame(rightDown)
+        let (rightDragObj, rightDragLegacy, _) = try parseForwardedFrame(Self.makeMoveFrame(x: 0x3000, y: 0x2000, seq: 106))
         XCTAssertEqual(rightDragObj["buttons"] as? Int, 2)
         legacySession.handleDirect(rightDragLegacy)
         XCTAssertEqual(legacyPosted.last?.type, .rightMouseDragged)
-        _ = try parseDualEnvelope(Self.makeButtonFrame(down: false, button: 2, x: 0x3000, y: 0x2000, seq: 107))
+        _ = try parseForwardedFrame(Self.makeButtonFrame(down: false, button: 2, x: 0x3000, y: 0x2000, seq: 107))
 
         let midDown = Self.makeButtonFrame(down: true, mods: 0x00, button: 1, x: 0x5000, y: 0x5000, seq: 108)
-        _ = try parseDualEnvelope(midDown)
-        let (midDragObj, midDragLegacy, _) = try parseDualEnvelope(Self.makeMoveFrame(x: 0x5000, y: 0x6000, seq: 109))
+        _ = try parseForwardedFrame(midDown)
+        let (midDragObj, midDragLegacy, _) = try parseForwardedFrame(Self.makeMoveFrame(x: 0x5000, y: 0x6000, seq: 109))
         XCTAssertEqual(midDragObj["buttons"] as? Int, 4)
         legacySession.handleDirect(midDragLegacy)
         XCTAssertEqual(legacyPosted.last?.type, .otherMouseDragged)
-        _ = try parseDualEnvelope(Self.makeButtonFrame(down: false, button: 1, x: 0x5000, y: 0x6000, seq: 110))
+        _ = try parseForwardedFrame(Self.makeButtonFrame(down: false, button: 1, x: 0x5000, y: 0x6000, seq: 110))
 
         // 0x04: wheel with coords updates lastPoint, then coordinate-free wheel reuses lastPoint
         legacyPosted.removeAll()
         binaryPosted.removeAll()
         let wheelFrame = Self.makeWheelFrame(mods: 0x02, isPixel: true, hasCoords: true, x: 0x8000, y: 0x4000, dx: -12.5, dy: 3.25)
-        let (wheelObj, wheelLegacy, wheelBinary) = try parseDualEnvelope(wheelFrame)
+        let (wheelObj, wheelLegacy, wheelBinary) = try parseForwardedFrame(wheelFrame)
         XCTAssertEqual(wheelObj["type"] as? String, "wheel")
         XCTAssertEqual(try XCTUnwrap(wheelObj["x"] as? Double), Double(0x8000) / 65535.0, accuracy: 1e-6)
         XCTAssertEqual(try XCTUnwrap(wheelObj["y"] as? Double), Double(0x4000) / 65535.0, accuracy: 1e-6)
@@ -531,7 +550,7 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertEqual(binaryPosted[0].type, .scrollWheel)
 
         let wheelNoCoords = Self.makeWheelFrame(mods: 0x00, isPixel: false, hasCoords: false, x: 0, y: 0, dx: 0, dy: 5)
-        let (wheelNoCoordsObj, wheelNoCoordsLegacy, wheelNoCoordsBinary) = try parseDualEnvelope(wheelNoCoords)
+        let (wheelNoCoordsObj, wheelNoCoordsLegacy, wheelNoCoordsBinary) = try parseForwardedFrame(wheelNoCoords)
         XCTAssertEqual(try XCTUnwrap(wheelNoCoordsObj["x"] as? Double), Double(0x8000) / 65535.0, accuracy: 1e-6)
         XCTAssertEqual(try XCTUnwrap(wheelNoCoordsObj["y"] as? Double), Double(0x4000) / 65535.0, accuracy: 1e-6)
         legacySession.handleDirect(wheelNoCoordsLegacy)
@@ -543,7 +562,7 @@ final class BinaryInputTests: XCTestCase {
         legacyPosted.removeAll()
         binaryPosted.removeAll()
         let keyDownFrame = Self.makeKeyFrame(down: true, mods: 0x09, isRepeat: true, code: "KeyA")
-        let (keyDownObj, keyDownLegacy, keyDownBinary) = try parseDualEnvelope(keyDownFrame)
+        let (keyDownObj, keyDownLegacy, keyDownBinary) = try parseForwardedFrame(keyDownFrame)
         XCTAssertEqual(keyDownObj["type"] as? String, "key")
         XCTAssertEqual(keyDownObj["action"] as? String, "down")
         XCTAssertEqual(keyDownObj["code"] as? String, "KeyA")
@@ -563,7 +582,7 @@ final class BinaryInputTests: XCTestCase {
         legacyPosted.removeAll()
         binaryPosted.removeAll()
         let keyUpFrame = Self.makeKeyFrame(down: false, mods: 0x00, isRepeat: false, code: "Enter")
-        let (keyUpObj, keyUpLegacy, keyUpBinary) = try parseDualEnvelope(keyUpFrame)
+        let (keyUpObj, keyUpLegacy, keyUpBinary) = try parseForwardedFrame(keyUpFrame)
         XCTAssertEqual(keyUpObj["type"] as? String, "key")
         XCTAssertEqual(keyUpObj["action"] as? String, "up")
         XCTAssertEqual(keyUpObj["code"] as? String, "Enter")
@@ -577,7 +596,7 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertEqual(binaryPosted.count, 1)
         XCTAssertEqual(binaryPosted[0].type, .keyUp)
 
-        // Unknown / invalid opcodes return nil from legacy conversion and emit payloadB64 only
+        // Unknown / invalid opcodes return nil from legacy conversion. The wire line is payloadB64 only.
         var unusedState = PrivilegedInputClient.LegacySessionState()
         XCTAssertNil(PrivilegedInputClient.binaryFrameToLegacyJSON(Data(), state: &unusedState))
         XCTAssertNil(PrivilegedInputClient.binaryFrameToLegacyJSON(Data([0x07, 0, 0, 0, 0]), state: &unusedState))
@@ -586,8 +605,7 @@ final class BinaryInputTests: XCTestCase {
         let fallbackLine = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
             sessionID: "s1",
             display: 1,
-            data: unknownFrame,
-            state: &unusedState
+            data: unknownFrame
         ))
         let fallbackOuter = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(fallbackLine.utf8)) as? [String: Any])
         XCTAssertEqual(fallbackOuter["payloadB64"] as? String, unknownFrame.base64EncodedString())
