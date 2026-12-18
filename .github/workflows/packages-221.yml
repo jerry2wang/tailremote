@@ -1,0 +1,78 @@
+name: TailRemote 2.2.1 community packages
+
+on:
+  push:
+    branches: [packages/v2.2.1]
+
+permissions:
+  contents: read
+
+concurrency: tailremote-packages-221
+
+jobs:
+  windows:
+    if: github.repository == 'jerry2wang/tailremote'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7166f17c9001c0e13d91641b6847234606f94bc0
+          persist-credentials: false
+      - name: Prepare web compiler
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/web" --no-save --ignore-scripts esbuild@0.28.2
+          $bin = "$env:RUNNER_TEMP/web/node_modules/@esbuild/win32-x64/esbuild.exe"
+          if ((& $bin --version).Trim() -ne '0.28.2') { throw 'Unexpected esbuild version' }
+          "ESBUILD_PATH=$bin" >> $env:GITHUB_ENV
+          "ESBUILD_VERSION=0.28.2" >> $env:GITHUB_ENV
+      - name: Build, test and package Windows x64
+        shell: pwsh
+        run: |
+          ./windows/build.ps1 -Architecture x64 -Version 2.2.1 -UnitTests -HttpTests
+          $build = "$env:LOCALAPPDATA/TailRemoteBuild/build-x64"
+          ctest --test-dir $build -C Release --output-on-failure
+          if ($LASTEXITCODE) { throw 'Unit tests failed' }
+          python tests/windows/test_http_contract.py --host "$build/Release/tailremote-http-test.exe"
+          if ($LASTEXITCODE) { throw 'HTTP tests failed' }
+          ./windows/release.ps1 -SkipBuild -Architecture x64 -Version 2.2.1
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+          python -m zipfile -t dist/TailRemote-2.2.1-windows-x64.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-2.2.1
+          if-no-files-found: error
+          path: |
+            dist/TailRemote-2.2.1-windows-x64-setup.exe
+            dist/TailRemote-2.2.1-windows-x64.zip
+
+  release:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-2.2.1
+          path: packages
+      - name: Verify, commit and publish all platforms
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/tags/v2.2.1 | cut -f1)" = 7166f17c9001c0e13d91641b6847234606f94bc0
+          sha256sum --check SHA256SUMS.txt
+          files=(TailRemote-2.2.1-macOS-arm64.{dmg,zip} TailRemote-2.2.1-windows-x64{.zip,-setup.exe} tailremote-2.2.1-1-x86_64.pkg.tar.zst)
+          for f in "${files[@]}"; do test -s "$f"; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          git add -f -- TailRemote-2.2.1-windows-x64* SHA256SUMS.txt
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Add Windows x64 packages and SHA-256 checksums for v2.2.1'
+            git push origin HEAD:refs/heads/packages/v2.2.1
+          fi
+          gh release create v2.2.1 --verify-tag --title 'TailRemote v2.2.1' --notes-file README.md "${files[@]}" SHA256SUMS.txt
+          gh release view v2.2.1 --json assets,url
