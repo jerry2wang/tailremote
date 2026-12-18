@@ -3,6 +3,23 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.2.1 (2026-12-18)
+
+### Highlights
+
+- This macOS build of the jerry2wang fork uses `io.github.jerry2wang.tailremote` so macOS can track its permissions separately from the upstream app. Grant Screen Recording and Accessibility to the new app on first launch.
+- When controlling a Mac from Windows, left Ctrl sends Command and right Ctrl sends Control. Physical Ctrl+wheel keeps the corresponding modifier. Trackpad pinch still zooms.
+
+### Fixes
+
+- Held paste shortcuts send a single tap. Slow clipboard transfers release input after 500 ms and prompt for manual paste on completion.
+- Empty or unreadable clipboard data no longer triggers a blind paste. The viewer reconnects if the active reliable input channel closes.
+
+### macOS package
+
+- Apple Silicon, macOS 13 or later. This fork build is ad-hoc signed and has no Apple notarization. macOS may block downloads or ask for permissions again after a rebuild.
+- Quit the previous version before launching this one. Both builds use the same host settings and ports. Use this repository's Releases page for updates.
+
 ## v2.2.0 (2026-12-17)
 
 ### Highlights

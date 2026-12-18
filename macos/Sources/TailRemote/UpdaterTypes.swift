@@ -125,7 +125,7 @@ enum SemVer {
 }
 
 struct InstalledAppBundle: Equatable, Sendable {
-    static let expectedBundleIdentifier = "com.reddawn.tailremote"
+    static let expectedBundleIdentifier = "io.github.jerry2wang.tailremote"
     static let expectedPackageType = "APPL"
 
     let bundleURL: URL

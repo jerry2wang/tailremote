@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 ./build.sh
 app="$HOME/Applications/TailRemote.app"
 mkdir -p "$HOME/Applications"
-if [[ -e "$app" ]] && [[ "$(defaults read "$app/Contents/Info" CFBundleIdentifier)" != com.reddawn.tailremote ]]; then
+if [[ -e "$app" ]] && [[ "$(defaults read "$app/Contents/Info" CFBundleIdentifier)" != io.github.jerry2wang.tailremote ]]; then
     echo "Another app occupies $app." >&2
     exit 1
 fi
