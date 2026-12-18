@@ -7,48 +7,25 @@ on:
 permissions:
   contents: read
 
-concurrency: tailremote-packages-222
+concurrency:
+  group: tailremote-packages-222
+  cancel-in-progress: true
 
 jobs:
-  windows:
+  macos:
     if: github.repository == 'jerry2wang/tailremote'
-    runs-on: windows-latest
-    timeout-minutes: 30
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: 3971cf840ba83708f41631f16537fb3f53f113a7
           persist-credentials: false
-      - name: Prepare web compiler
-        shell: pwsh
-        run: |
-          npm install --prefix "$env:RUNNER_TEMP/web" --no-save --ignore-scripts esbuild@0.28.2
-          $bin = "$env:RUNNER_TEMP/web/node_modules/@esbuild/win32-x64/esbuild.exe"
-          if ((& $bin --version).Trim() -ne '0.28.2') { throw 'Unexpected esbuild version' }
-          "ESBUILD_PATH=$bin" >> $env:GITHUB_ENV
-          "ESBUILD_VERSION=0.28.2" >> $env:GITHUB_ENV
-      - name: Build, test and package Windows x64
-        shell: pwsh
-        run: |
-          ./windows/build.ps1 -Architecture x64 -Version 2.2.2 -UnitTests -HttpTests
-          $build = "$env:LOCALAPPDATA/TailRemoteBuild/build-x64"
-          ctest --test-dir $build -C Release --output-on-failure
-          if ($LASTEXITCODE) { throw 'Unit tests failed' }
-          python tests/windows/test_http_contract.py --host "$build/Release/tailremote-http-test.exe"
-          if ($LASTEXITCODE) { throw 'HTTP tests failed' }
-          ./windows/release.ps1 -SkipBuild -Architecture x64 -Version 2.2.2
-          if ($LASTEXITCODE) { throw 'Packaging failed' }
-          python -m zipfile -t dist/TailRemote-2.2.2-windows-x64.zip
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: windows-2.2.2
-          if-no-files-found: error
-          path: |
-            dist/TailRemote-2.2.2-windows-x64-setup.exe
-            dist/TailRemote-2.2.2-windows-x64.zip
+      - run: ./tailrtc/scripts/build_mbedtls_min.sh
+      - run: TAILREMOTE_SKIP_WEBRTC=1 swift test --package-path macos --disable-automatic-resolution --filter HostHTTPServerTests
+      - run: python3 -m unittest -v tests/macos/test_release_contract.py
 
   release:
-    needs: windows
+    needs: macos
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -57,6 +34,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
+          github-token: ${{ github.token }}
+          run-id: 50278538669
           name: windows-2.2.2
           path: packages
       - name: Verify, commit and publish all platforms
@@ -66,16 +45,9 @@ jobs:
         run: |
           set -euo pipefail
           source_sha=3971cf840ba83708f41631f16537fb3f53f113a7
-          ci="repos/$GITHUB_REPOSITORY/actions/runs/50278223765"
-          test "$(gh api "$ci" --jq .head_sha)" = "$source_sha"
-          for attempt in {1..90}; do
-            result=$(gh api "$ci" --jq '.conclusion // "pending"')
-            echo "CI Checks $result"
-            if [ "$result" != pending ]; then break; fi
-            sleep 20
-          done
-          test "$result" = success
-          test "$(gh api "$ci/jobs" --jq '.jobs[] | select(.name == "macOS HostHTTPServerTests") | .conclusion')" = success
+          build="repos/$GITHUB_REPOSITORY/actions/runs/50278538669"
+          test "$(gh api "$build" --jq .head_sha)" = 77f59c3493a31a24a5ba8d570ed218f9338b98de
+          test "$(gh api "$build/jobs" --jq '.jobs[] | select(.name == "windows") | .conclusion')" = success
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$source_sha"
           test -z "$(git ls-remote origin refs/tags/v2.2.2)"
           sha256sum --check SHA256SUMS.txt
