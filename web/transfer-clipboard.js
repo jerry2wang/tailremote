@@ -79,6 +79,7 @@ export function installClipboard({
   let clipboardGetInFlight = null;
   let clipboardGetDirty = false;
   let clipboardGetAbort = null;
+  let clipboardPostAbort = null;
   let clipboardPostChain = Promise.resolve();
   let clipboardPostInFlight = 0;
   let clipboardPostSessionKey = null;
@@ -189,7 +190,10 @@ export function installClipboard({
   }
 
   function resetClipboardState(nextKey = null) {
+    clipboardPostAbort?.abort();
     lastSessionKey = nextKey;
+    lastLocalSig = null;
+    localSnapshot = Promise.resolve();
     remoteClipboardVersion++;
     remoteOwnsClipboard = false;
     leftSinceRemoteOwnership = false;
@@ -380,7 +384,7 @@ export function installClipboard({
       local = await readLocalClipboard();
     }
     if (activeSessionKey() !== sessKey) return false;
-    if (local === null) {
+    if (local === null || local.kind === 'empty') {
       if (!pasteHintShown && showClipboardSurface) {
         pasteHintShown = true;
         clipboardToastActive = true;
@@ -406,6 +410,8 @@ export function installClipboard({
                 if (payload.kind === 'empty') return;
                 const ok = await syncClipboardBeforePaste(payload, { force: true });
                 if (ok && activeSessionKey() === sessKey) {
+                  remoteOwnsClipboard = true;
+                  leftSinceRemoteOwnership = false;
                   showTransferToast(t('transfer.copiedToClipboard'), { autoHideMs: 2500 });
                 }
               },
@@ -418,9 +424,9 @@ export function installClipboard({
           autoHideMs: 8000,
         });
       }
-      return true;
+      // A missing payload must not paste unrelated contents from the host.
+      return false;
     }
-    if (local.kind === 'empty') return true;
     if (!force && remoteOwnsClipboard && !leftSinceRemoteOwnership) return true;
     if (!force && lastLocalSig !== null && local.sig === lastLocalSig) return true;
 
@@ -444,28 +450,31 @@ export function installClipboard({
       inFlightPostEchoConsumed = false;
       clipboardPostSessionKey = sessKey;
       clipboardPostInFlight++;
+      const controller = new AbortController();
+      clipboardPostAbort = controller;
+      let timer;
       try {
-        if (local.kind === 'files') {
-          await uploadPastedFiles(local.files);
-        } else if (local.kind === 'html') {
-          await fetchClipboardJson('POST', { html: local.html, text: local.text });
-        } else if (local.kind === 'text') {
-          await fetchClipboardJson('POST', { text: local.text });
-        }
+        const body = local.kind === 'files'
+          ? { files: await uploadPastedFiles(local.files, controller.signal) }
+          : { html: local.html, text: local.text };
+        if (activeSessionKey() !== sessKey || postVersion !== remoteClipboardVersion) return false;
+        timer = setTimeout(() => controller.abort(), 15000);
+        await fetchClipboardJson('POST', body, controller.signal);
         if (activeSessionKey() !== sessKey) return false;
-        if (postVersion === remoteClipboardVersion) {
-          remoteOwnsClipboard = false;
-          leftSinceRemoteOwnership = false;
-          lastLocalSig = local.sig;
-          if (!inFlightPostEchoConsumed) expectPostEcho(local.sig);
-        }
+        if (postVersion !== remoteClipboardVersion) return false;
+        remoteOwnsClipboard = false;
+        leftSinceRemoteOwnership = false;
+        lastLocalSig = local.sig;
+        if (!inFlightPostEchoConsumed) expectPostEcho(local.sig);
         return true;
       } catch (err) {
-        if (activeSessionKey() === sessKey) {
-          showTransferToast(err.message, { autoHideMs: 4000 });
+        if (activeSessionKey() === sessKey && postVersion === remoteClipboardVersion) {
+          showTransferToast(controller.signal.aborted || err.aborted ? t('transfer.networkError') : err.message, { autoHideMs: 4000 });
         }
         return false;
       } finally {
+        clearTimeout(timer);
+        clipboardPostAbort = null;
         if (inFlightPostSig === local.sig) {
           inFlightPostSig = null;
           inFlightPostEchoConsumed = false;
@@ -725,6 +734,7 @@ export function installClipboard({
 
   function noteRemoteClipboardAction() {
     if (!activeSessionKey()) return;
+    clipboardPostAbort?.abort();
     cancelPendingClipboardWrite();
     clearActiveClipboardToast(true);
     pendingRemoteAfterPost = false;

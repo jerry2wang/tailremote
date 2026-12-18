@@ -615,6 +615,7 @@ function startViewer() {
     send: (data) => current?.sendInput(data) ?? false,
     cancelPending: () => current?.sendInput.cancelPending?.(),
     onBeforePaste: transfer.syncClipboardBeforePaste,
+    onPasteDeferred: (shortcut) => transfer.showToast(t('transfer.toastPasteManual', { shortcut }), 5000),
     onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
   });
   panels = installPanels({

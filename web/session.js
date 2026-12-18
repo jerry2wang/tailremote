@@ -280,6 +280,7 @@ export function initSession({
 
   function retire(session, pageExit = false) {
     if (!session) return;
+    session.retired = true;
     session.stopJb?.();
     clearFirstFrameWatchdog(session, false);
     session.sendInput?.cancelPending?.();
@@ -379,6 +380,18 @@ export function initSession({
         id: null,
       };
       current = session;
+      // The reliable input channel can close while video is still playing.
+      // Retire the broken session before playback can cancel the retry.
+      channel.addEventListener('close', () => {
+        if (current !== session || session.retired || generation !== version ||
+            hostUpdating || suppressAutoReconnect) return;
+        ++version;
+        retire(session);
+        current = null;
+        video.srcObject = null;
+        resetRemoteCursor();
+        scheduleAutoReconnect(t('conn.lost'));
+      }, { once: true });
       startSlowConnectDiag(session);
       const onDisplayConfigChanged = onDisplayChange(session);
       const directionSwitched = () => {
@@ -717,7 +730,7 @@ export function initSession({
   window.addEventListener('keydown', unlockAutoplayAudio, { capture: true, passive: true });
 
   video.onplaying = () => {
-    if (hostUpdating) return;
+    if (hostUpdating || !current) return;
     current?.onFirstFrame?.();
     clearAutoReconnect(true);
     if (completedUpdateVersion !== null) {

@@ -77,7 +77,11 @@ def main() -> int:
             },
         )
         handler = functools.partial(handler_cls, directory=str(web_dir))
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        # Allow the startup burst of module preloads alongside /api/status.
+        class SmokeServer(http.server.ThreadingHTTPServer):
+            request_queue_size = 32
+
+        server = SmokeServer(("127.0.0.1", 0), handler)
         port = server.server_address[1]
         server_thread = threading.Thread(target=server.serve_forever, daemon=True)
         server_thread.start()
@@ -123,7 +127,10 @@ def main() -> int:
                 time.sleep(0.05)
 
             if not booted:
-                raise RuntimeError("Timed out waiting for minified web app to boot and process /api/status")
+                raise RuntimeError(
+                    f"Viewer boot timed out: {state!r}, {diag.console_errors!r}, "
+                    f"{diag.page_errors!r}, {diag.http_errors!r}"
+                )
 
             # Exercise toolbar pin toggle and reveal button, plus stage key/pointer/wheel events
             ui_ok = cdp.evaluate(
@@ -550,6 +557,13 @@ def main() -> int:
             cdp.evaluate(
                 """(() => {
                   RTCPeerConnection.prototype.setRemoteDescription = () => Promise.resolve();
+                  const create = RTCPeerConnection.prototype.createDataChannel;
+                  window.__trChannels = [];
+                  RTCPeerConnection.prototype.createDataChannel = function(label, options) {
+                    const channel = create.call(this, label, options);
+                    window.__trChannels.push(channel);
+                    return channel;
+                  };
                   Object.defineProperty(RTCPeerConnection.prototype, 'connectionState', {
                     configurable: true,
                     get() { return 'connected'; },
@@ -617,6 +631,23 @@ def main() -> int:
             )
             race_hooks.pop("mode_reconnect_required", None)
 
+            # A stale input channel or optional mouse channel must not restart
+            # the session. Losing the current reliable channel must do so once.
+            time.sleep(0.15)
+            cdp.evaluate("""(() => {
+              const channels = window.__trChannels;
+              channels.filter(c => c.label === 'input').at(-2).dispatchEvent(new Event('close'));
+              channels.filter(c => c.label === 'mouse').at(-1).dispatchEvent(new Event('close'));
+            })()""", session_id)
+            time.sleep(0.45)
+            if len(offer_requests) != offers_connected + 1:
+                raise RuntimeError('Unexpected reconnect after inactive or mouse channel close')
+            cdp.evaluate("""window.__trChannels.filter(c => c.label === 'input').at(-1)
+              .dispatchEvent(new Event('close'))""", session_id)
+            wait_until(
+                lambda: len(offer_requests) == offers_connected + 2,
+                "Reliable input channel close did not reconnect the viewer",
+            )
             time.sleep(0.15)
 
             with diag.lock:

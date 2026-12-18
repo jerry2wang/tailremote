@@ -15,10 +15,11 @@ const modifierBits = {
   MetaRight: 8,
 };
 const buttonBits = [1, 4, 2, 8, 16];
+const PASTE_INPUT_WAIT_MS = 500;
 const isMetaCode = (code) => code === 'MetaLeft' || code === 'MetaRight';
 const clamp = (n) => Math.max(0, Math.min(1, n));
 
-export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, onBeforePaste, onRemoteClipboardAction }) {
+export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, onBeforePaste, onPasteDeferred, onRemoteClipboardAction }) {
   const rawTransmit = send;
   let wireButtons = 0;
   function transmit(event) {
@@ -72,7 +73,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     queuedMove = null;
     enqueue(() => transmit(event));
   };
+  let pasteSequence = 0;
   function paste(command, payloadPromise, onCancel) {
+    const sequence = ++pasteSequence;
     const generation = inputGeneration;
     const prev = pendingInput;
     const ready = (async () => {
@@ -87,12 +90,26 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     } catch {
       syncPromise = Promise.resolve(false);
     }
+    // Bound the input queue, not the file upload. Once input resumes, the
+    // focused window may change, so a late completion must never inject V.
+    const synced = Promise.all([ready, syncPromise]).then(([, ok]) => ok !== false, () => false);
+    let timer;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), PASTE_INPUT_WAIT_MS);
+    });
+    const result = Promise.race([synced, deadline]).finally(() => clearTimeout(timer));
     enqueue(async () => {
-      await ready;
-      let proceed;
-      try { proceed = await syncPromise; } catch { proceed = false; }
-      if (generation === inputGeneration && proceed !== false) command();
-      else if (generation === inputGeneration) onCancel?.();
+      const proceed = await result;
+      if (generation !== inputGeneration) return;
+      if (proceed) return command();
+      onCancel?.();
+      if (proceed === null) {
+        synced.then((ok) => {
+          if (ok && generation === inputGeneration && sequence === pasteSequence) {
+            onPasteDeferred?.(isMacClient ? '⌘V' : 'Ctrl+V');
+          }
+        });
+      }
     });
   }
   const isAppleClient =
@@ -101,6 +118,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   const isMacClient =
     isAppleClient &&
     !/iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  const isWindowsClient =
+    typeof navigator !== 'undefined' &&
+    (/^Win/i.test(navigator.userAgentData?.platform || navigator.platform || '') ||
+      /Windows NT/i.test(navigator.userAgent || ''));
+  const windowsToMac = () => isWindowsClient && getHost?.()?.platform === 'macos';
   let pasteCatcher = null;
   let capturingPaste = false;
   if (typeof document.createElement === 'function' && typeof stage.append === 'function') {
@@ -191,21 +213,19 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     return true;
   }
   function modifiers(event) {
-    let flags =
-      (event?.shiftKey ? 1 : 0) |
-      (event?.ctrlKey ? 2 : 0) |
-      (event?.altKey ? 4 : 0) |
-      (event?.metaKey ? 8 : 0) |
-      (event?.getModifierState?.('CapsLock') ? 16 : 0);
+    let flags = eventModifiers(event);
     for (const code of latched) flags |= modifierBits[code];
     return flags;
   }
   function eventModifiers(event) {
+    // DOM ctrlKey combines both sides. Keep Control only for a held right Ctrl
+    // when left Ctrl has been resolved to Command, including during clicks.
+    const leftCommand = resolvedCodes.get('ControlLeft')?.code === 'MetaLeft';
     return (
       (event?.shiftKey ? 1 : 0) |
-      (event?.ctrlKey ? 2 : 0) |
+      (event?.ctrlKey && (!leftCommand || held.has('ControlRight')) ? 2 : 0) |
       (event?.altKey ? 4 : 0) |
-      (event?.metaKey ? 8 : 0) |
+      (event?.metaKey || leftCommand ? 8 : 0) |
       (event?.getModifierState?.('CapsLock') ? 16 : 0)
     );
   }
@@ -376,7 +396,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       if (!p) return;
       event.preventDefault();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
-      if (event.ctrlKey) {
+      // Trackpad pinch also arrives as ctrl+wheel, without a physical Ctrl.
+      const physicalCtrl = resolvedCodes.has('ControlLeft') || held.has('ControlRight');
+      if (event.ctrlKey && !(windowsToMac() && physicalCtrl)) {
         const rawExp = (-event.deltaY * unit) / 100;
         const exp = Number.isFinite(rawExp) ? Math.max(-4, Math.min(4, rawExp)) : 0;
         changePinch(p, Math.expm1(exp));
@@ -402,6 +424,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   function resolveKeyCode(event) {
     const raw = rawKeyCode(event);
+    if (raw === 'ControlLeft' && windowsToMac()) return 'MetaLeft';
     if (getHost?.()?.platform === 'windows' && event.key === 'HangulMode') return 'Lang1';
     return raw;
   }
@@ -420,9 +443,17 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     const raw = rawKeyCode(event);
     return matchesResolvedEntry(raw, event, resolvedCodes.get(raw));
   }
+  let pasteKeyHeld = false;
   function hardwareKey(event) {
     const down = event.type === 'keydown';
     const raw = rawKeyCode(event);
+    if (raw === 'KeyV') {
+      if (down && event.repeat && pasteKeyHeld) {
+        event.preventDefault();
+        return;
+      }
+      pasteKeyHeld = false;
+    }
     let code;
     if (down) {
       const entry = resolvedCodes.get(raw);
@@ -433,7 +464,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         resolvedCodes.delete(raw);
         if (held.delete(prev)) key('up', prev, eventModifiers(event), false);
       }
-      if (code !== raw && !(event.repeat && prev)) {
+      if ((code !== raw || (raw === 'MetaLeft' && windowsToMac())) && !(event.repeat && prev)) {
         resolvedCodes.set(raw, { code, keyCode: event.keyCode || 0, location: event.location || 0 });
       }
     } else {
@@ -445,6 +476,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         code = resolveKeyCode(event);
       }
       if (!code) return;
+    }
+    // Left Win and left Ctrl share one remote Command key.
+    if (code === 'MetaLeft' && resolvedCodes.has(raw === 'ControlLeft' ? 'MetaLeft' : 'ControlLeft')) {
+      event.preventDefault();
+      return;
     }
     if (down && getHost?.()?.platform === 'windows' &&
         event.ctrlKey && event.altKey && !event.metaKey &&
@@ -461,8 +497,15 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         metaChordKeys.add(code);
       }
     }
-    if (down && !event.repeat && onBeforePaste && code === 'KeyV' &&
-        ((event.metaKey && !event.shiftKey) || event.ctrlKey) && !event.altKey) {
+    // Native Control+C/V on the Mac must not trigger clipboard sync.
+    const clipboardShortcut = !event.altKey &&
+      ((event.metaKey && !event.shiftKey) || event.ctrlKey) &&
+      (!windowsToMac() || ((mods & 8) && !(mods & 2)));
+    if (down && !event.repeat && onBeforePaste && code === 'KeyV' && clipboardShortcut) {
+      pasteKeyHeld = true;
+      const tapPaste = () => {
+        if (emitKey('down', 'KeyV', mods, false)) emitKey('up', 'KeyV', mods, false);
+      };
       const isNativePaste = isMacClient
         ? (event.metaKey && !event.ctrlKey && !event.shiftKey)
         : (event.ctrlKey && !event.metaKey);
@@ -470,11 +513,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       clearPendingPaste();
       if (!isNativePaste) {
         event.preventDefault();
-        paste(
-          () => emitKey('down', 'KeyV', mods, false),
-          undefined,
-          () => { held.delete('KeyV'); },
-        );
+        paste(tapPaste);
         return;
       }
       let resolvePaste;
@@ -493,16 +532,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         capturingPaste = true;
         pasteCatcher.focus({ preventScroll: true });
       }
-      paste(
-        () => emitKey('down', 'KeyV', mods, false),
-        payloadPromise,
-        () => { held.delete('KeyV'); },
-      );
+      paste(tapPaste, payloadPromise);
       return;
     }
     if (down && !event.repeat && onRemoteClipboardAction &&
-        (code === 'KeyC' || code === 'KeyX') &&
-        ((event.metaKey && !event.shiftKey) || event.ctrlKey) && !event.altKey) {
+        (code === 'KeyC' || code === 'KeyX') && clipboardShortcut) {
       enqueue(() => onRemoteClipboardAction());
     }
     event.preventDefault();
@@ -585,6 +619,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     rawTransmit.cancelPending?.();
     cancelSoftKeyboard();
     inputGeneration++;
+    pasteKeyHeld = false;
     clearPendingPaste();
     pendingInput = null;
     queuedMove = null;

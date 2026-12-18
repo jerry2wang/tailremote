@@ -1,4 +1,3 @@
-import { api } from './api.js';
 import { localizeError, t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -73,21 +72,36 @@ function sendUploadXhr({ file, isDir = false, name = '', relPath, destination, d
   });
 }
 
-export async function uploadPastedFiles(files) {
+export async function uploadPastedFiles(files, signal) {
   const transferId = makeTransferId();
   const uploadedPaths = [];
   for (const file of files) {
-    const res = await sendUploadXhr({
-      file,
-      relPath: '',
-      destination: 'clipboard',
-      transferId,
-    });
-    uploadedPaths.push(res?.path || `${transferId}/${res?.name || file.name}`);
+    signal.throwIfAborted();
+    let xhr;
+    let idleTimer;
+    const abort = () => xhr?.abort();
+    const resetIdleTimer = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(abort, 30000);
+    };
+    signal.addEventListener('abort', abort);
+    resetIdleTimer();
+    try {
+      const res = await sendUploadXhr({
+        file,
+        relPath: '',
+        destination: 'clipboard',
+        transferId,
+        onRegister: (request) => { xhr = request; },
+        onProgress: resetIdleTimer,
+      });
+      uploadedPaths.push(res?.path || `${transferId}/${res?.name || file.name}`);
+    } finally {
+      clearTimeout(idleTimer);
+      signal.removeEventListener('abort', abort);
+    }
   }
-  if (uploadedPaths.length > 0) {
-    await api('/api/clipboard', 'POST', { files: uploadedPaths });
-  }
+  return uploadedPaths;
 }
 
 export function createTransferQueue(showTransferToast, commitDroppedFiles) {

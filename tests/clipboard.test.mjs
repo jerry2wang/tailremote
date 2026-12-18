@@ -391,8 +391,8 @@ test('non-secure HTTP viewer->host paste shows rate-limited Paste toast and uplo
     const toast = h.els.get('transferToast');
     const actionBtn = h.els.get('transferToastAction');
 
-    // First Ctrl+V with unreadable local clipboard returns true with zero POSTs and shows Paste toast
-    assert.equal(await h.transfer.syncClipboardBeforePaste(undefined), true);
+    // First Ctrl+V with unreadable local clipboard blocks remote paste with zero POSTs and shows Paste toast
+    assert.equal(await h.transfer.syncClipboardBeforePaste(undefined), false);
     assert.equal(h.fetchCalls.length, 0);
     assert.equal(toast.hidden, false);
     assert.equal(actionBtn.hidden, false);
@@ -400,13 +400,13 @@ test('non-secure HTTP viewer->host paste shows rate-limited Paste toast and uplo
     // Rate-limited within same focus cycle
     h.transfer.hideToast();
     await clock.advance(250);
-    assert.equal(await h.transfer.syncClipboardBeforePaste(undefined), true);
+    assert.equal(await h.transfer.syncClipboardBeforePaste(undefined), false);
     assert.equal(toast.hidden, true);
 
     // Blur resets rate limit; next sync shows Paste toast again
     h.blur();
     h.show();
-    assert.equal(await h.transfer.syncClipboardBeforePaste(undefined), true);
+    assert.equal(await h.transfer.syncClipboardBeforePaste(undefined), false);
     assert.equal(toast.hidden, false);
 
     // Click Paste -> opens contenteditable paste box -> native paste posts to /api/clipboard
@@ -421,15 +421,18 @@ test('non-secure HTTP viewer->host paste shows rate-limited Paste toast and uplo
         getData: (type) => (type === 'text/plain' ? 'pasted from safari' : ''),
       },
     });
-    await flushMicrotasks();
+    await flushMicrotasks(24);
     assert.equal(h.fetchCalls.length, 1);
     assert.equal(h.fetchCalls[0].method, 'POST');
     assert.deepEqual(h.fetchCalls[0].body, { text: 'pasted from safari' });
 
+    // A successful manual upload now allows pasting the known host contents.
+    assert.equal(await h.transfer.syncClipboardBeforePaste(undefined), true);
+
     // Image paste through manual surface uploads via XHR and commits to /api/clipboard
     h.blur();
     h.show();
-    assert.equal(await h.transfer.syncClipboardBeforePaste(undefined), true);
+    assert.equal(await h.transfer.syncClipboardBeforePaste(undefined), false);
     actionBtn.onclick();
     const imgBox = toast.children.find((c) => c.contentEditable === 'true');
     const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', { type: 'image/png' });
@@ -444,6 +447,58 @@ test('non-secure HTTP viewer->host paste shows rate-limited Paste toast and uplo
     assert.equal(h.xhrCalls.length, 1);
     assert.equal(h.fetchCalls.length, 2);
     assert.equal(Array.isArray(h.fetchCalls[1].body.files), true);
+  } finally {
+    clock.restore();
+  }
+});
+
+test('empty clipboard cannot paste stale host data, new sessions re-send identical text', async () => {
+  const h = createClipboardHarness();
+  assert.equal(await h.transfer.syncClipboardBeforePaste({ kind: 'empty' }), false);
+  h.setLocalText('same');
+  assert.equal(await h.transfer.syncClipboardBeforePaste(), true);
+  h.setSession({ id: 'new-session' });
+  assert.equal(await h.transfer.syncClipboardBeforePaste(), true);
+  assert.equal(h.fetchCalls.length, 2);
+});
+
+test('session reset or a newer remote copy cancels a pending file paste before commit', async () => {
+  for (const action of ['resetSession', 'noteRemoteClipboardAction']) {
+    const h = createClipboardHarness();
+    h.setXhrHandler(() => {});
+    const paste = h.transfer.syncClipboardBeforePaste({
+      kind: 'files', files: [new File(['abc'], 'file.txt')],
+    });
+    await flushMicrotasks(20);
+    assert.equal(h.xhrCalls.length, 1);
+    h.transfer[action]();
+    assert.equal(await paste, false);
+    assert.equal(h.fetchCalls.length, 0);
+  }
+});
+
+test('paste upload times out on inactivity, not total transfer time, and releases the next paste', async () => {
+  const clock = createFakeClock();
+  try {
+    const h = createClipboardHarness();
+    let progress;
+    h.setXhrHandler((_record, _complete, xhr) => {
+      progress = () => xhr.upload.onprogress({ lengthComputable: true, loaded: 2, total: 3 });
+    });
+    const upload = h.transfer.syncClipboardBeforePaste({
+      kind: 'files', files: [new File(['abc'], 'file.txt')],
+    });
+    await flushMicrotasks(20);
+    await clock.advance(25000);
+    progress();
+    await clock.advance(25000);
+    assert.equal(h.els.get('transferToast').hidden, true);
+    await clock.advance(5001);
+    assert.equal(await upload, false);
+    assert.equal(h.fetchCalls.length, 0);
+    h.setLocalText('next');
+    assert.equal(await h.transfer.syncClipboardBeforePaste(), true);
+    assert.deepEqual(h.fetchCalls[0].body, { text: 'next' });
   } finally {
     clock.restore();
   }
