@@ -1,3 +1,5 @@
-3f0c9429ac2d32548ecb80a85f5bff4a5b6de18469ea98e4a674a04463d1c0e7  TailRemote-2.2.2-macOS-arm64.zip
 fe8eecfe704dc045a34e17c45c9f8218da8b7ebb3e031c6c00afb92ba043a8be  TailRemote-2.2.2-macOS-arm64.dmg
+3f0c9429ac2d32548ecb80a85f5bff4a5b6de18469ea98e4a674a04463d1c0e7  TailRemote-2.2.2-macOS-arm64.zip
+b253d0f6040d47082c8ca54e0c507cfeaa3792bf50d3dc2d5551eaf63b4a55b7  TailRemote-2.2.2-windows-x64.zip
+26357629e91492f54ce28c5c25815a42f4b28d31f6b634c029d735d2049a3a30  TailRemote-2.2.2-windows-x64-setup.exe
 cf7ed3ea2921b121573cbcbb3c5699b5068d0d53e76118f65cabfa36e4d36e91  tailremote-2.2.2-1-x86_64.pkg.tar.zst
