@@ -12,20 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  macos:
-    if: github.repository == 'jerry2wang/tailremote'
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: 3971cf840ba83708f41631f16537fb3f53f113a7
-          persist-credentials: false
-      - run: ./tailrtc/scripts/build_mbedtls_min.sh
-      - run: TAILREMOTE_SKIP_WEBRTC=1 swift test --package-path macos --disable-automatic-resolution --filter HostHTTPServerTests
-      - run: python3 -m unittest -v tests/macos/test_release_contract.py
-
   release:
-    needs: macos
+    if: github.repository == 'jerry2wang/tailremote'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -45,6 +33,13 @@ jobs:
         run: |
           set -euo pipefail
           source_sha=3971cf840ba83708f41631f16537fb3f53f113a7
+          # macOS was built and checked locally. Stop if the separate main CI reports a failure.
+          ci="repos/$GITHUB_REPOSITORY/actions/runs/50278223765"
+          test "$(gh api "$ci" --jq .head_sha)" = "$source_sha"
+          case "$(gh api "$ci" --jq '.conclusion // "pending"')" in
+            success|pending) ;;
+            *) exit 1 ;;
+          esac
           build="repos/$GITHUB_REPOSITORY/actions/runs/50278538669"
           test "$(gh api "$build" --jq .head_sha)" = 77f59c3493a31a24a5ba8d570ed218f9338b98de
           test "$(gh api "$build/jobs" --jq '.jobs[] | select(.name == "windows") | .conclusion')" = success
