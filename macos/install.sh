@@ -2,14 +2,8 @@
 set -eu
 cd "$(dirname "$0")"
 ./build.sh
-app="$HOME/Applications/TailRemote.app"
-mkdir -p "$HOME/Applications"
-if [[ -e "$app" ]] && [[ "$(defaults read "$app/Contents/Info" CFBundleIdentifier)" != io.github.jerry2wang.tailremote ]]; then
-    echo "Another app occupies $app." >&2
-    exit 1
-fi
-rsync -a --delete .build/TailRemote.app/ "$app/"
-codesign --verify --deep --strict "$app"
+echo "TailRemote will quit. Existing permissions are left intact. macOS may ask again if the signature changes." >&2
+app=$("$PWD/.build/TailRemote.app/Contents/Helpers/TailRemoteInstaller" --install)
 
 cli_target="$app/Contents/MacOS/TailRemote"
 if [[ -d /opt/homebrew/bin && -w /opt/homebrew/bin ]]; then

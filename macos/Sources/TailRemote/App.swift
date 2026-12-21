@@ -311,6 +311,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.open"), action: #selector(openMainWindow), keyEquivalent: ",").target = self
+        let repairTitle = AppLanguage.shared.resolvedCode.hasPrefix("zh") ? "修复屏幕录制和辅助功能权限…" : "Repair Screen Recording and Accessibility…"
+        menu.addItem(withTitle: repairTitle, action: #selector(repairPermissions), keyEquivalent: "").target = self
         if host.networkError != nil {
             menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }
@@ -332,6 +334,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @objc private func repairPermissions() {
+        let helper = Process()
+        helper.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/TailRemoteInstaller")
+        helper.arguments = ["--repair"]
+        do { try helper.run() }
+        catch { NSApp.presentError(error) }
     }
 
     @objc private func checkForUpdates() {

@@ -7,24 +7,22 @@ enum PlatformPermissions {
         ["screen": CGPreflightScreenCaptureAccess(), "control": AXIsProcessTrusted()]
     }
 
-    private static let screenPromptedKey = "TailRemote.screenPermissionPrompted"
-    private static let controlPromptedKey = "TailRemote.controlPermissionPrompted"
+    // A previous binary's prompt history says nothing about this process's TCC identity.
+    @MainActor private static var prompted = Set<String>()
 
     @MainActor static func request(_ name: String) -> Bool {
         switch name {
         case "screen":
             if CGPreflightScreenCaptureAccess() { return true }
             SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { _, _ in }
-            if !UserDefaults.standard.bool(forKey: screenPromptedKey) {
-                UserDefaults.standard.set(true, forKey: screenPromptedKey)
+            if prompted.insert(name).inserted {
                 return CGRequestScreenCaptureAccess()
             }
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
             return false
         case "control":
             if AXIsProcessTrusted() { return true }
-            if !UserDefaults.standard.bool(forKey: controlPromptedKey) {
-                UserDefaults.standard.set(true, forKey: controlPromptedKey)
+            if prompted.insert(name).inserted {
                 return AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
             }
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)

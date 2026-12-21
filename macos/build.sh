@@ -118,8 +118,27 @@ elif [[ "$identity" == "Developer ID Application:"* ]]; then
 else
     sign_flags+=(--timestamp=none)
 fi
+helper="$app/Contents/Helpers/TailRemoteInstaller"
+mkdir -p "$(dirname "$helper")"
+swiftc -Osize -target "$arch-apple-macos13.0" -DTAILREMOTE_INSTALLER \
+    Sources/TailRemote/UpdaterTypes.swift Packaging/Installer.swift Packaging/InstallerMain.swift -o "$helper"
+codesign "${sign_flags[@]}" "$helper"
 codesign "${sign_flags[@]}" "$app"
 codesign --verify --deep --strict "$app"
 # Finder tracks the bundle's modification time when refreshing its icon.
 touch "$app"
+installer="$PWD/.build/Install TailRemote.app"
+rm -rf "$installer"
+mkdir -p "$installer/Contents/"{MacOS,Resources,Helpers}
+cp "$helper" "$installer/Contents/MacOS/"
+cp Packaging/TailRemote.icns "$installer/Contents/Resources/"
+cp Packaging/Info.plist "$installer/Contents/Info.plist"
+plist="$installer/Contents/Info.plist"
+plutil -replace CFBundleIdentifier -string io.github.jerry2wang.tailremote.installer "$plist"
+plutil -replace CFBundleExecutable -string TailRemoteInstaller "$plist"
+plutil -replace CFBundleName -string "Install TailRemote" "$plist"
+plutil -replace CFBundleDisplayName -string "Install TailRemote" "$plist"
+ditto "$app" "$installer/Contents/Helpers/TailRemote.app"
+codesign "${sign_flags[@]}" "$installer"
+codesign --verify --deep --strict "$installer"
 printf '%s\n' "$app"

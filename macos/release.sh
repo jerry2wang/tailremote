@@ -77,8 +77,7 @@ verify_codesign_metadata() {
 rm -f "$zip_path" "$tar_xz_path" "$dmg_path"
 rm -rf "$staging"
 mkdir -p "$staging"
-cp -R "$app" "$staging/TailRemote.app"
-ln -s /Applications "$staging/Applications"
+cp -R "$PWD/.build/Install TailRemote.app" "$staging/Install TailRemote.app"
 
 hdiutil create -volname "TailRemote" -srcfolder "$staging" -fs HFS+ -fsargs "-c c=64,a=16,e=16" -layout NONE -ov -format ULMO "$dmg_path" >/dev/null
 rm -rf "$staging"

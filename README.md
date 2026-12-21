@@ -58,6 +58,16 @@
 
 ## Quick Start
 
+### Upgrading the jerry2wang fork
+
+On macOS, open **Install TailRemote** in this fork's DMG or installer ZIP on the host Mac. The installer reuses the existing location in `~/Applications` or `/Applications`, defaulting to `~/Applications` on first install. If both locations contain copies, quit the host and keep one copy before installing. An app from a different publisher at the same path must be moved separately.
+
+Installation and permission repair disconnect remote sessions. The revised installer leaves **Screen Recording** and **Accessibility** permissions intact. macOS decides whether they apply to the installed build. With ad-hoc signing, a different build can require new grants even with the same bundle ID. For stable identity across releases, use consistent Developer ID signing. If a switch looks enabled but control or recording still fails, choose **Repair Screen Recording and Accessibility** from TailRemote's menu bar icon. This resets only the two permissions for `io.github.jerry2wang.tailremote`. If macOS asks to quit and reopen, do so. In-app updates also leave permissions intact.
+
+Windows setup automatically removes the previous registered installation's files before copying the new version. Keep the old install manifest in place. If it is missing, uninstall the old version through Windows Settings first. Portable ZIPs remain separate.
+
+### Upstream downloads
+
 Ask your agent to install it:
 
 ```text

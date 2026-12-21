@@ -15,7 +15,7 @@ on:
       - 'tests/e2e/smoke/web_harness.py'
       - 'tests/e2e/smoke/__init__.py'
       - 'tests/linux/test_tailhttp_contract.py'
-      - 'tests/macos/test_release_contract.py'
+      - 'tests/macos/**'
       - 'tailrtc/**'
       - 'linux/**'
       - 'macos/**'
@@ -235,6 +235,9 @@ jobs:
         env:
           TAILREMOTE_SKIP_WEBRTC: '1'
         run: swift test --package-path macos --disable-automatic-resolution --filter HostHTTPServerTests
+
+      - name: Test clean installation and permission reset scope
+        run: bash tests/macos/test_clean_install.sh
 
       - name: Run macOS release contract tests
         run: python3 -m unittest -v tests/macos/test_release_contract.py

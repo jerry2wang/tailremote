@@ -3,6 +3,14 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.2.3 (2026-12-21)
+
+### Highlights
+
+- On Apple Silicon, open **Install TailRemote** in the DMG. The installer checks the new app, quits this fork's running host, removes the old bundle from its installation path, and installs a clean copy. It keeps personal settings and rolls back the bundle if verification or launch fails.
+- The revised Mac installer (r2) preserves existing permissions. Only the **Repair Screen Recording and Accessibility** menu command resets them after confirmation. A different ad-hoc build may still need new grants. Remote sessions disconnect during either operation.
+- Windows setup moves the previous installation's listed files aside before copying new files. Copy failures restore the old files. Standalone uninstall no longer schedules the live executable path for deletion on reboot.
+
 ## v2.2.2 (2026-12-18)
 
 ### Highlights

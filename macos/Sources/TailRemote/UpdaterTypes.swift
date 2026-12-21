@@ -1,6 +1,7 @@
 import Foundation
 import MachO
 
+#if !TAILREMOTE_INSTALLER
 struct UpdateManifest: Sendable {
     struct PlatformAsset: Sendable {
         let version: String?
@@ -86,6 +87,8 @@ struct UpdateRelease: Equatable, Sendable {
     let urls: [URL]
     let sha256: String
 }
+
+#endif
 
 enum SemVer {
     static func parseStrict(_ raw: String) -> [Int]? {

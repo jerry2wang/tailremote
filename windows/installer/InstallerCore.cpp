@@ -2,6 +2,7 @@
 #include "Firewall.h"
 #include "I18n.h"
 #include "SetupError.h"
+#include "Service.h"
 #include "SmallContainers.h"
 #include "WinFs.h"
 #include <windows.h>
@@ -367,6 +368,89 @@ static bool hasReparsePoint(const std::wstring &p) {
     return fs::isReparsePoint(p);
 }
 
+// Upgrades run from the extracted setup payload. Never use the standalone
+// uninstaller here: its deferred self-delete would target the new executable.
+struct PreviousInstall {
+    std::wstring dir;
+    std::wstring backup;
+    std::vector<std::wstring> files;
+    std::vector<std::wstring> moved;
+
+    bool inspect() {
+        wchar_t location[MAX_PATH]{};
+        DWORD size = sizeof(location);
+        const auto result = RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\TailRemote", L"InstallLocation",
+                                         RRF_RT_REG_SZ, nullptr, location, &size);
+        if (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND) return true;
+        if (result != ERROR_SUCCESS || !fs::isAbsolute(location)) return false;
+        const auto path = fs::stripTrailingSeparators(fs::normalize(location));
+        if (fs::isRootPath(path) || hasReparsePoint(path)) return false;
+        const auto manifest = fs::join(path, L"install-manifest.txt");
+        const auto exe = fs::join(path, L"TailRemote.exe");
+        if (!fs::exists(manifest) && !fs::exists(exe)) return true;
+        if (!fs::isRegularFile(manifest) || hasReparsePoint(manifest)) return false;
+        files = readManifestLines(manifest);
+        bool hasHost = false, hasManifest = false;
+        for (const auto &rel : files) {
+            if (!fs::isSafeRelative(rel) || rel.find_first_of(L":/") != std::wstring::npos ||
+                rel.find(L'\0') != std::wstring::npos) return false;
+            if (_wcsicmp(rel.c_str(), L"TailRemote.exe") == 0) hasHost = true;
+            if (_wcsicmp(rel.c_str(), L"install-manifest.txt") == 0) hasManifest = true;
+            const auto full = fs::join(path, rel);
+            if (fs::exists(full) && !fs::isRegularFile(full)) return false;
+            for (auto p = full; p != path; p = fs::parentPath(p)) {
+                if (hasReparsePoint(p) || p == fs::parentPath(p)) return false;
+            }
+        }
+        if (!hasHost || !hasManifest) return false;
+        dir = path;
+        return true;
+    }
+
+    bool stageRemoval() {
+        if (dir.empty()) return true;
+        auto temp = fs::join(dir, L".previous-" + std::to_wstring(GetCurrentProcessId()));
+        if (!CreateDirectoryW(temp.c_str(), nullptr)) return false;
+        backup = temp;
+        for (const auto &rel : files) {
+            const auto from = fs::join(dir, rel);
+            if (!fs::exists(from)) continue;
+            const auto to = fs::join(backup, rel);
+            if (!fs::createDirectories(fs::parentPath(to)) || !MoveFileW(from.c_str(), to.c_str())) return false;
+            moved.push_back(rel);
+        }
+        return true;
+    }
+
+    void rollback() {
+        if (backup.empty()) return;
+        bool restored = true;
+        for (const auto &rel : moved) {
+            if (!MoveFileW(fs::join(backup, rel).c_str(), fs::join(dir, rel).c_str())) restored = false;
+        }
+        if (restored) fs::removeAll(backup);
+    }
+
+    void finish(const std::wstring &targetDir) {
+        if (dir.empty()) return;
+        fs::removeAll(backup);
+        tv::removeFirewallRules();
+        if (_wcsicmp(dir.c_str(), targetDir.c_str()) != 0) {
+            removeShortcuts();
+            updateSystemPath(dir, false);
+            std::vector<std::wstring> folders;
+            for (const auto &rel : moved) {
+                for (auto p = fs::parentPath(fs::join(dir, rel)); p != dir; p = fs::parentPath(p))
+                    tv::insertUnique(folders, p);
+            }
+            tv::insertionSort(folders.begin(), folders.end(),
+                              [](const auto &a, const auto &b) { return a.size() > b.size(); });
+            for (const auto &p : folders) fs::removePath(p);
+            fs::removePath(dir);
+        }
+    }
+};
+
 bool performInstall(const std::wstring &targetDirStr, bool installService, bool desktopShortcut,
                     std::wstring &errOut, uint32_t *codeOut) {
     if (codeOut) *codeOut = 0;
@@ -413,7 +497,19 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
         return failStage(tv::SetupStage::ExtractPayload, ERROR_FILE_NOT_FOUND);
     }
 
-    stopRunningInstances();
+    PreviousInstall previous;
+    const auto sourcePath = normalizeDirPath(sourceRoot);
+    const auto overlapsSource = [&](const std::wstring &path) {
+        const auto root = normalizeDirPath(path);
+        return _wcsicmp(sourcePath.c_str(), root.c_str()) == 0 ||
+               fs::isPathWithinRoot(sourcePath, root) || fs::isPathWithinRoot(root, sourcePath);
+    };
+    if (!previous.inspect() || overlapsSource(targetDir) ||
+        (!previous.dir.empty() && overlapsSource(previous.dir))) {
+        cleanupOwned();
+        errOut = L"Cannot identify the previous installation. Uninstall TailRemote first.";
+        return failStage(tv::SetupStage::Uninstall);
+    }
 
     if (!fs::createDirectories(targetDir) || hasReparsePoint(targetDir)) {
         DWORD dirErr = GetLastError();
@@ -429,14 +525,20 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
         return failStage(tv::SetupStage::HardenPermissions, aclErr);
     }
 
-    // Read previous install manifest (if upgrading) so retired files can be cleaned up after copy
-    std::vector<std::wstring> previousRelPaths;
-    auto manifestPath = fs::join(targetDir, L"install-manifest.txt");
-    if (fs::isRegularFile(manifestPath)) {
-        previousRelPaths = readManifestLines(manifestPath);
+    stopRunningInstances();
+    if (!previous.stageRemoval()) {
+        previous.rollback();
+        cleanupOwned();
+        errOut = L"Could not remove the previous installation. Close TailRemote and try again.";
+        return failStage(tv::SetupStage::Uninstall);
     }
 
+    const auto manifestPath = fs::join(targetDir, L"install-manifest.txt");
     std::vector<std::wstring> installedRelPaths;
+    auto rollback = [&] {
+        for (const auto &rel : installedRelPaths) fs::removePath(fs::join(targetDir, rel));
+        previous.rollback();
+    };
     bool copyOk = true;
     DWORD copyFailErr = 0;
     DWORD enumFailErr = 0;
@@ -447,6 +549,11 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
             return false;
         }
         auto dst = fs::join(targetDir, entry.relPath);
+        if (hasReparsePoint(dst)) {
+            copyOk = false;
+            copyFailErr = ERROR_ACCESS_DENIED;
+            return false;
+        }
         if (entry.isDirectory()) {
             fs::createDirectories(dst);
             return true;
@@ -455,7 +562,7 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
         bool copied = false;
         DWORD lastCopyErr = 0;
         for (int attempt = 0; attempt < 12; ++attempt) {
-            if (CopyFileW(entry.path.c_str(), dst.c_str(), FALSE)) { copied = true; break; }
+            if (CopyFileW(entry.path.c_str(), dst.c_str(), TRUE)) { copied = true; break; }
             lastCopyErr = GetLastError();
             Sleep(250);
         }
@@ -469,6 +576,7 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
         return true;
     }, &enumFailErr);
     if (!copyOk || !enumOk) {
+        rollback();
         DWORD enumErr = copyFailErr ? copyFailErr : enumFailErr;
         if (errOut.empty()) errOut = L"Could not read the installer files.";
         cleanupOwned();
@@ -476,57 +584,33 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
     }
     cleanupOwned();
 
-    installedRelPaths.push_back(L"install-manifest.txt");
-
-    // Remove retired files from previous manifest that are no longer in the new package
-    if (!previousRelPaths.empty()) {
-        auto lowerW = [](std::wstring s) {
-            std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
-            return s;
-        };
-        std::vector<std::wstring> currentSet;
-        currentSet.reserve(installedRelPaths.size());
-        for (const auto &rel : installedRelPaths) {
-            tv::insertUnique(currentSet, lowerW(fs::normalize(rel)));
-        }
-        std::vector<std::wstring> candidateDirs;
-        for (const auto &oldRel : previousRelPaths) {
-            if (!fs::isSafeRelative(oldRel)) continue;
-            auto normRel = fs::normalize(oldRel);
-            if (tv::containsValue(currentSet, lowerW(normRel))) continue;
-            auto full = fs::normalize(fs::join(targetDir, normRel));
-            fs::removePath(full);
-            for (auto p = fs::parentPath(full); _wcsicmp(p.c_str(), targetDir.c_str()) != 0 && p != fs::parentPath(p);
-                 p = fs::parentPath(p)) {
-                tv::insertUnique(candidateDirs, p);
-            }
-        }
-        tv::insertionSort(candidateDirs.begin(), candidateDirs.end(),
-                          [](const auto &a, const auto &b) { return a.size() > b.size(); });
-        for (const auto &d : candidateDirs) {
-            fs::removePath(d);
+    std::string buf;
+    for (const auto &rel : installedRelPaths) buf += tv::i18n::toUtf8(rel) + "\n";
+    buf += "install-manifest.txt\n";
+    HANDLE manifest = CreateFileW(manifestPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD written = 0;
+    bool saved = false;
+    if (manifest != INVALID_HANDLE_VALUE) {
+        installedRelPaths.push_back(L"install-manifest.txt");
+        saved = WriteFile(manifest, buf.data(), static_cast<DWORD>(buf.size()), &written, nullptr) &&
+                written == buf.size();
+        CloseHandle(manifest);
+    }
+    if (!saved) {
+        rollback();
+        errOut = L"Could not save the installation manifest.";
+        return failStage(tv::SetupStage::CopyFiles);
+    }
+    // The service is already stopped. Keep its registration until file rollback
+    // is no longer needed, then remove it before registering the new version.
+    if (!previous.dir.empty()) {
+        if (auto code = tv::uninstallService()) {
+            rollback();
+            return failCode(static_cast<uint32_t>(code));
         }
     }
-
-    {
-        std::string buf;
-        for (const auto &rel : installedRelPaths) {
-            buf += tv::i18n::toUtf8(rel);
-            buf.push_back('\n');
-        }
-        HANDLE f = CreateFileW(manifestPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (f != INVALID_HANDLE_VALUE) {
-            size_t done = 0;
-            while (done < buf.size()) {
-                DWORD written = 0;
-                DWORD want = static_cast<DWORD>(std::min<size_t>(buf.size() - done, 1024u * 1024u));
-                if (!WriteFile(f, buf.data() + done, want, &written, nullptr) || written == 0) break;
-                done += written;
-            }
-            CloseHandle(f);
-        }
-    }
+    previous.finish(targetDir);
 
     auto hostExe = fs::join(targetDir, L"TailRemote.exe");
     tv::ensureFirewallRules(hostExe);
@@ -670,8 +754,18 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
             return out;
         };
         auto legacyUninstall = fs::join(targetDir, L"Uninstall.exe");
-        MoveFileExW(hostExe.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-        MoveFileExW(legacyUninstall.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+        // Never queue the live install path for deletion on reboot. A subsequent
+        // setup may already have put the new host there by then.
+        auto retire = [](std::wstring &path) {
+            if (!fs::exists(path)) return;
+            auto retired = path + L".uninstall-" + std::to_wstring(GetCurrentProcessId());
+            if (MoveFileW(path.c_str(), retired.c_str())) {
+                path = retired;
+                MoveFileExW(path.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+            }
+        };
+        retire(hostExe);
+        retire(legacyUninstall);
 
         DWORD waitPid = gSetupUiPid ? gSetupUiPid : GetCurrentProcessId();
         wchar_t sysDir[MAX_PATH]{};
@@ -680,6 +774,7 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
         std::wstring script =
             L"Wait-Process -Id " + std::to_wstring(waitPid) + L" -ErrorAction SilentlyContinue; "
             L"Start-Sleep -Milliseconds 300; "
+            L"if (Test-Path -LiteralPath " + psSingleQuote(manifestPath) + L") { exit }; "
             L"Remove-Item -LiteralPath " + psSingleQuote(hostExe) + L"," + psSingleQuote(legacyUninstall) +
             L" -Force -ErrorAction SilentlyContinue; "
             L"try { [System.IO.Directory]::Delete(" + psSingleQuote(targetDir) + L", $false) } catch {}";
